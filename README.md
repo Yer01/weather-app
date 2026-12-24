@@ -28,19 +28,23 @@ internal/
 ├── config/               # Configuration structs
 ├── models/               # Data structures
 └── services/             # Business logic
+
+tests/
+├── integration/          # Whole service with in-process Redis and a fake provider
+└── unit/                 # Service and configuration tests
 ```
 
 ## Features
 
 - **Weather Data Retrieval**: Get weather forecasts by country and city
-- **Redis Caching**: Responses are cached for 12 hours to reduce API calls
+- **Redis Caching**: Responses are cached for 12 hours to reduce API calls. If Redis is down, data is requested from the provider directly
 - **Rate Limiting**: 100 requests per 10 seconds per IP/endpoint
 - **Configurable Days**: Request 1-15 days of weather data via query parameter
 
 ## Prerequisites
 
 - Go 1.24+
-- Redis server running locally
+- Redis server running locally (or Docker, see below)
 - Visual Crossing API key ([Get free API key](https://www.visualcrossing.com/weather-api))
 
 ## Installation
@@ -68,6 +72,25 @@ API_KEY=your_api_key_here
 go run ./cmd/weather-api
 ```
 
+### Run with Docker
+
+Starts the API together with Redis, only the `.env` file from steps 2-3 is needed:
+```bash
+docker compose up --build
+```
+
+## Configuration
+
+Settings are read from environment variables or from the `.env` file:
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `API_KEY` | Yes | - | Visual Crossing API key |
+| `SERVER_HOST` | No | `localhost` | Host the server listens on |
+| `SERVER_PORT` | No | `8081` | Port the server listens on |
+| `REDIS_ADDR` | No | `localhost:6379` | Redis address |
+| `WEATHER_API_URL` | No | Visual Crossing timeline URL | Provider base URL |
+
 ## API Usage
 
 ### Get Weather Report
@@ -81,7 +104,9 @@ GET /report/{country}/{city}?days={number}
 |-----------|------|----------|-------------|
 | country | path | Yes | Country name |
 | city | path | Yes | City name |
-| days | query | No | Number of days (1-14), default: 7 |
+| days | query | No | Number of days (1-15), default: 7 |
+
+Values are in metric units: temperature in °C, wind speed in km/h, pressure in mbar.
 
 **Example Request:**
 ```bash
@@ -108,6 +133,35 @@ curl "http://localhost:8081/report/Kazakhstan/Almaty?days=3"
   ],
   "stations": {}
 }
+```
+
+**Errors** are returned as plain text:
+
+| Status | Reason |
+|--------|--------|
+| 400 | Invalid `days`, city or country |
+| 404 | The provider doesn't know this location |
+| 429 | Rate limit exceeded |
+| 502 | The weather provider is unavailable or rejected the request |
+
+### Health Check
+
+```
+GET /health
+```
+
+Returns `200` while the server is running. `cache` is `unavailable` when Redis can't be reached:
+```json
+{"status": "ok", "cache": "ok"}
+```
+
+## Development
+
+```bash
+make run    # start the server
+make test   # run all tests, neither Redis nor an API key is needed
+make lint   # gofmt and go vet
+make build  # build bin/weather-api
 ```
 
 ## Tech Stack
