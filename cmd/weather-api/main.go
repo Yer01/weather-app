@@ -1,10 +1,10 @@
 package main
 
 import (
-	"fmt"
+	"errors"
+	"io/fs"
 	"log"
 	"net/http"
-	"os"
 
 	"github.com/Yer01/weather-app/internal/api/handlers"
 	"github.com/Yer01/weather-app/internal/api/routes"
@@ -15,32 +15,28 @@ import (
 )
 
 func main() {
-
-	var err error
-
-	if err = godotenv.Load(); err != nil {
-		log.Fatalf("Couldnt load environmental variables: %v", err)
+	// .env is a convenience for local runs, in a container the variables are
+	// set directly.
+	if err := godotenv.Load(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Fatalf("Couldn't load .env file: %v", err)
 	}
 
-	apikey := os.Getenv("API_KEY")
-
-	cfg := config.Config{
-		APIkey:     apikey,
-		ServerPort: "8081",
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
 	}
 
-	log.Print("Starting server on port 8081...")
+	weatherCache := cache.NewCache(cfg.RedisAddress)
 
-	weatherCache := cache.NewCache()
+	weatherService := services.NewService(cfg.APIkey, cfg.WeatherURL, weatherCache)
 
-	weatherService := services.NewService(cfg.APIkey, weatherCache)
-
-	weatherHandler := handlers.NewHandler(weatherService)
+	weatherHandler := handlers.NewHandler(weatherService, weatherCache)
 
 	router := routes.Routes(weatherHandler)
 
-	if err = http.ListenAndServe(fmt.Sprintf("localhost:%s", cfg.ServerPort), router); err != nil {
-		log.Fatalf("Can't launch server on port 8081: %v", err)
+	log.Printf("Starting server on %s...", cfg.ListenAddress())
+
+	if err = http.ListenAndServe(cfg.ListenAddress(), router); err != nil {
+		log.Fatalf("Can't launch server on %s: %v", cfg.ListenAddress(), err)
 	}
-	os.Exit(0)
 }
