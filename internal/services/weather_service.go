@@ -3,87 +3,143 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Yer01/weather-app/internal/cache"
 	"github.com/Yer01/weather-app/internal/models"
 )
 
+const (
+	cacheTTL        = 12 * time.Hour
+	upstreamTimeout = 10 * time.Second
+)
+
+var (
+	ErrInvalidInput     = errors.New("city and country are required")
+	ErrLocationNotFound = errors.New("location not found")
+	ErrUpstream         = errors.New("weather provider is unavailable")
+)
+
 type Service interface {
-	GetWeather(string, string) (models.WeatherData, error)
+	GetWeather(ctx context.Context, city string, country string) (models.WeatherData, error)
 }
 
 type weatherService struct {
-	APIkey string
-	cache  cache.Cache
+	APIkey  string
+	baseURL string
+	cache   cache.Cache
+	client  *http.Client
 }
 
-func NewService(APIkey string, cache cache.Cache) Service {
+func NewService(APIkey string, baseURL string, cache cache.Cache) Service {
 	return &weatherService{
-		APIkey: APIkey,
-		cache:  cache,
+		APIkey:  APIkey,
+		baseURL: strings.TrimRight(baseURL, "/"),
+		cache:   cache,
+		client:  &http.Client{Timeout: upstreamTimeout},
 	}
 }
 
-func (ws *weatherService) GetWeather(city string, country string) (models.WeatherData, error) {
-	url := fmt.Sprintf("https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline/%s,%s?key=%s", city, country, ws.APIkey)
+// GetWeather returns the forecast from the cache, or from the weather provider
+// when it is not cached. The cache is optional: if it fails, the request is
+// still served from the provider.
+func (ws *weatherService) GetWeather(ctx context.Context, city string, country string) (models.WeatherData, error) {
+	city, country = strings.TrimSpace(city), strings.TrimSpace(country)
 
 	if city == "" || country == "" {
-		log.Print("Trying to make request with missing fields")
-		return models.WeatherData{}, fmt.Errorf("Trying to make request with missing fields")
+		return models.WeatherData{}, ErrInvalidInput
 	}
 
-	cacheKey := city + country
+	key := cacheKey(city, country)
 
-	cachedData, err := ws.cache.Get(context.TODO(), cacheKey)
-
-	if cachedData.Address != "" && cachedData.TimeZone != "" {
-		return cachedData, nil
+	data, err := ws.cache.Get(ctx, key)
+	if err == nil {
+		return data, nil
 	}
 
+	cacheAvailable := errors.Is(err, cache.ErrMiss)
+	if !cacheAvailable {
+		log.Printf("Cache is unavailable, requesting the provider directly: %v", err)
+	}
+
+	data, err = ws.fetch(ctx, city, country)
 	if err != nil {
-		log.Printf("Error during cached data fetch: %v", err)
 		return models.WeatherData{}, err
 	}
 
-	req, err := http.NewRequest("GET", url, nil)
+	if cacheAvailable {
+		// The data is already fetched, so store it even if the client has gone.
+		if err = ws.cache.Set(context.WithoutCancel(ctx), key, data, cacheTTL); err != nil {
+			log.Printf("Weather data was not cached: %v", err)
+		}
+	}
+
+	return data, nil
+}
+
+func (ws *weatherService) fetch(ctx context.Context, city string, country string) (models.WeatherData, error) {
+	query := url.Values{
+		"key":       {ws.APIkey},
+		"unitGroup": {"metric"},
+	}
+	endpoint := fmt.Sprintf("%s/%s,%s?%s", ws.baseURL, url.PathEscape(city), url.PathEscape(country), query.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		log.Printf("Error in creating new request: %v", err)
-		return models.WeatherData{}, err
+		return models.WeatherData{}, fmt.Errorf("%w: creating request: %w", ErrUpstream, withoutURL(err))
 	}
 
 	req.Header.Set("Accept", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
-
+	res, err := ws.client.Do(req)
 	if err != nil {
-		log.Printf("Problem with making request: %v", err)
-		return models.WeatherData{}, err
+		return models.WeatherData{}, fmt.Errorf("%w: %w", ErrUpstream, withoutURL(err))
 	}
-
 	defer res.Body.Close()
+
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusBadRequest:
+		// Location is the only part of the request that comes from the user, so
+		// it is what the provider rejects. It doesn't reject every unknown place,
+		// see WeatherData.ResolvedAddress.
+		return models.WeatherData{}, ErrLocationNotFound
+	default:
+		return models.WeatherData{}, fmt.Errorf("%w: unexpected status %s", ErrUpstream, res.Status)
+	}
 
 	var data models.WeatherData
 
-	body, err := io.ReadAll(res.Body)
-
-	if err != nil {
-		log.Printf("Problem with reading request body: %v", err)
-		return models.WeatherData{}, err
+	if err = json.NewDecoder(res.Body).Decode(&data); err != nil {
+		return models.WeatherData{}, fmt.Errorf("%w: decoding response: %w", ErrUpstream, err)
 	}
 
-	if err = json.Unmarshal(body, &data); err != nil {
-		log.Printf("Problem with decoding data from response body: %v", err)
-		return models.WeatherData{}, err
-	}
-
-	if err = ws.cache.Set(context.TODO(), cacheKey, data, 12*time.Hour); err != nil {
-		return models.WeatherData{}, err
+	if len(data.Days) == 0 {
+		return models.WeatherData{}, fmt.Errorf("%w: response has no days", ErrUpstream)
 	}
 
 	return data, nil
+}
+
+// withoutURL drops the request URL that net/http puts into its errors, because
+// the URL contains the API key.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+// cacheKey escapes both parts so that different locations never share a key.
+// Bump the version when WeatherData changes, so that old entries are not used.
+func cacheKey(city string, country string) string {
+	return fmt.Sprintf("weather:v2:metric:%s:%s",
+		url.QueryEscape(strings.ToLower(country)), url.QueryEscape(strings.ToLower(city)))
 }

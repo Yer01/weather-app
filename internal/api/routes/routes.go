@@ -16,6 +16,7 @@ func Routes(weatherHandler *handlers.Handler) *chi.Mux {
 
 	mux.Use(httprate.Limit(100, 10*time.Second, httprate.WithKeyFuncs(httprate.KeyByIP, httprate.KeyByEndpoint)))
 
+	mux.Get("/health", weatherHandler.Health)
 	mux.Get("/report/{country}/{city}", weatherHandler.GetToday)
 
 	return mux
