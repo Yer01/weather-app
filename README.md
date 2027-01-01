@@ -116,7 +116,8 @@ curl "http://localhost:8081/report/Kazakhstan/Almaty?days=3"
 **Example Response:**
 ```json
 {
-  "address": "Almaty, Kazakhstan",
+  "address": "Almaty,Kazakhstan",
+  "resolvedAddress": "Almaty, Kazakhstan",
   "timezone": "Asia/Almaty",
   "tzoffset": 5,
   "days": [
@@ -135,12 +136,14 @@ curl "http://localhost:8081/report/Kazakhstan/Almaty?days=3"
 }
 ```
 
+`address` repeats the request, `resolvedAddress` is the place the provider matched it to. For an unknown city the provider can return the weather of another place instead of an error, so check `resolvedAddress`.
+
 **Errors** are returned as plain text:
 
 | Status | Reason |
 |--------|--------|
 | 400 | Invalid `days`, city or country |
-| 404 | The provider doesn't know this location |
+| 404 | The provider rejected this location |
 | 429 | Rate limit exceeded |
 | 502 | The weather provider is unavailable or rejected the request |
 

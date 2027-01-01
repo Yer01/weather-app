@@ -106,8 +106,9 @@ func (ws *weatherService) fetch(ctx context.Context, city string, country string
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusBadRequest:
-		// Location is the only part of the request that comes from the user,
-		// so this is how the provider reports a place it can't resolve.
+		// Location is the only part of the request that comes from the user, so
+		// it is what the provider rejects. It doesn't reject every unknown place,
+		// see WeatherData.ResolvedAddress.
 		return models.WeatherData{}, ErrLocationNotFound
 	default:
 		return models.WeatherData{}, fmt.Errorf("%w: unexpected status %s", ErrUpstream, res.Status)
@@ -137,7 +138,8 @@ func withoutURL(err error) error {
 }
 
 // cacheKey escapes both parts so that different locations never share a key.
+// Bump the version when WeatherData changes, so that old entries are not used.
 func cacheKey(city string, country string) string {
-	return fmt.Sprintf("weather:metric:%s:%s",
+	return fmt.Sprintf("weather:v2:metric:%s:%s",
 		url.QueryEscape(strings.ToLower(country)), url.QueryEscape(strings.ToLower(city)))
 }

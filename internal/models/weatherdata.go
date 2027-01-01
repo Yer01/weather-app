@@ -1,11 +1,14 @@
 package models
 
 type WeatherData struct {
-	Address  string             `json:"address"`
-	TimeZone string             `json:"timezone"`
-	TZOffset float64            `json:"tzoffset"`
-	Days     []Day              `json:"days"`
-	Stations map[string]Station `json:"stations"`
+	Address string `json:"address"` // as requested
+	// ResolvedAddress is the place the provider matched the request to. For an
+	// unknown city it can be a different place, such as the whole country.
+	ResolvedAddress string             `json:"resolvedAddress"`
+	TimeZone        string             `json:"timezone"`
+	TZOffset        float64            `json:"tzoffset"`
+	Days            []Day              `json:"days"`
+	Stations        map[string]Station `json:"stations"`
 }
 
 type Day struct {

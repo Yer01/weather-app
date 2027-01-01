@@ -16,7 +16,7 @@ import (
 
 const apiKey = "secret-api-key"
 
-const validBody = `{"address":"Almaty,Kazakhstan","timezone":"Asia/Almaty","days":[{"datetime":"2026-01-15","temp":-5.2}]}`
+const validBody = `{"address":"Almaty,Kazakhstan","resolvedAddress":"Matched place","timezone":"Asia/Almaty","days":[{"datetime":"2026-01-15","temp":-5.2}]}`
 
 // fakeCache is an in-memory cache.Cache whose calls can be made to fail.
 type fakeCache struct {
@@ -82,7 +82,7 @@ func TestGetWeatherCacheMissFetchesAndCaches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetWeather: %v", err)
 		}
-		if data.TimeZone != "Asia/Almaty" || len(data.Days) != 1 || data.Days[0].Temp != -5.2 {
+		if data.ResolvedAddress != "Matched place" || data.TimeZone != "Asia/Almaty" || len(data.Days) != 1 || data.Days[0].Temp != -5.2 {
 			t.Fatalf("unexpected data: %+v", data)
 		}
 	}
